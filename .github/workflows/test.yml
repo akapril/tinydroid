@@ -62,3 +62,56 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo build --release -p tinydroid-web --target wasm32-unknown-unknown
+
+  # Google's build tools are for Linux on x86-64 only, so that is where the image and the test apps for the two below are made
+  apps:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: A="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"; $A update -q && $A install -yq clang lld openjdk-17-jdk-headless e2fsprogs zip
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: android
+        with:
+          path: |
+            image
+            ~/tinydroid-alat
+          key: android-${{ hashFiles('tools/mkimage.py', 'tools/dev/sysroot.py', 'tools/dev/siapkan.sh', 'tools/dev/fdroid.sh', 'tools/start.used') }}
+      - if: steps.android.outputs.cache-hit != 'true'
+        run: bash tools/dev/siapkan.sh -y && bash tools/dev/fdroid.sh
+      - run: bash tools/dev/java.sh
+      - run: for a in suite hello; do bash tests/apk.sh tests/$a target/$a.apk; done
+      - run: mkdir -p target/bt/lib && cp ~/tinydroid-alat/android-15/lib/apksigner.jar target/bt/lib/ && tar -cf apps.tar image target/suite.apk target/hello.apk target/bt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: apps, path: apps.tar, retention-days: 1 }
+
+  # computers with an ARM64 processor, where nothing is translated
+  arm64:
+    needs: apps
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { system: [ ubuntu-24.04-arm, macos-15 ] }
+    env: { BT: "${{ github.workspace }}/target/bt" }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: apps }
+      # (tests/suite.sh would make an app again that is older than its source)
+      - run: tar -xf apps.tar && rm apps.tar && touch target/*.apk
+      - if: runner.os == 'macOS'
+        run: brew install --quiet coreutils && echo "$(brew --prefix)/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+      - run: cargo build --profile quick -p tinydroid
+      - run: cargo test --profile quick -p tinydroid-core --lib
+      - if: ${{ !cancelled() }}
+        run: cargo test --profile quick -p tinydroid
+      - if: ${{ !cancelled() }}
+        run: bash tests/port.sh target/quick/tinydroid image target/port
+      - if: ${{ !cancelled() }}
+        run: P=quick WEB=0 T=900 MS=840000 LOGTO=target/port/suite.log bash tests/suite.sh
+      # pictures of the home screen and of an app, and what was said
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: "seen-on-${{ matrix.system }}", path: target/port, retention-days: 7 }
