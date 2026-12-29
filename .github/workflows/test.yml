@@ -1,7 +1,7 @@
 # What docs/testing.md describes, on GitHub's computers. Only while the repository is public: there the minutes cost nothing.
 name: test
 on:
-  push: { branches: [main] }
+  push: { branches: [main, try-macos-arm64] }
   pull_request:
   public:
 permissions: { contents: read }
