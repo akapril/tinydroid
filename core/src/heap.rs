@@ -215,6 +215,25 @@ extern "C" {
     fn mmap(a: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn madvise(a: *mut u8, len: usize, adv: i32) -> i32;
 }
+/// Private memory of nobody that is not counted before it is used: each system has numbers of its own for that.
+#[cfg(not(target_arch = "wasm32"))]
+const FRESH: i32 = if cfg!(target_os = "macos") { 0x1042 } else { 0x4022 };
+/// Whole pages of 4 KiB from `p` on are zeros from now on, and take no memory until somebody writes to them.
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos", all(target_os = "linux", not(target_arch = "x86_64")))))]
+unsafe fn wipe(p: *mut u8, n: usize) { madvise(p, n.next_multiple_of(4096), 4); }
+/// The same where a page may be larger than that. What shares one with something else is cleared by hand, and so is all of it if the system does not want to.
+#[cfg(any(target_os = "macos", all(target_os = "linux", not(any(target_arch = "wasm32", target_arch = "x86_64")))))]
+unsafe fn wipe(p: *mut u8, n: usize) {
+    extern "C" { fn getpagesize() -> i32; }
+    let (g, a, e) = (getpagesize() as usize, p as usize, p as usize + n.next_multiple_of(4096));
+    let (lo, hi) = (a.next_multiple_of(g).min(e), (e & !(g - 1)).max(a.next_multiple_of(g).min(e)));
+    std::ptr::write_bytes(p, 0, lo - a);
+    std::ptr::write_bytes(hi as *mut u8, 0, e - hi);
+    if lo == hi { return; }
+    // on a Mac that advice leaves the contents as they are: there new pages come in the place of the old ones
+    let ok = if cfg!(target_os = "macos") { mmap(lo as *mut u8, hi - lo, 3, FRESH | 0x10, -1, 0) as usize == lo } else { madvise(lo as *mut u8, hi - lo, 4) == 0 };
+    if !ok { std::ptr::write_bytes(lo as *mut u8, 0, hi - lo); }
+}
 
 /// Where objects begin: a bit for each four bytes of the heap
 pub struct Starts(Vec<u64>);
@@ -226,13 +245,13 @@ impl Heap {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Heap {
         unsafe {
-            // PROT_READ|WRITE, MAP_PRIVATE|ANON|NORESERVE: address space only
-            let base = mmap(std::ptr::null_mut(), RESERVE, 3, 0x4022, -1, 0) as usize;
+            // address space only
+            let base = mmap(std::ptr::null_mut(), RESERVE, 3, FRESH, -1, 0) as usize;
             let tables = (RESERVE >> CARD_SHIFT << 1) + (RESERVE >> 5) + Heap::TABLES;
-            let cards = mmap(std::ptr::null_mut(), tables, 3, 0x4022, -1, 0);
+            let cards = mmap(std::ptr::null_mut(), tables, 3, FRESH, -1, 0);
             assert!(base as isize != -1 && cards as isize != -1, "cannot reserve the heap");
-            madvise(base as *mut u8, RESERVE, 15); // no transparent huge pages
-            madvise(cards, tables, 15);
+            // no transparent huge pages
+            if !cfg!(target_os = "macos") { madvise(base as *mut u8, RESERVE, 15); madvise(cards, tables, 15); }
             let mut h = Heap::empty(base, cards, cards.add(RESERVE >> CARD_SHIFT));
             h.marks = cards.add(RESERVE >> CARD_SHIFT << 1) as *mut u32;
             h.seeds = h.marks.add(RESERVE >> 7);
@@ -410,7 +429,7 @@ impl Heap {
     /// The pages of a free region go back at once.
     pub(crate) fn give_back(&mut self, i: u32) {
         #[cfg(not(target_arch = "wasm32"))]
-        unsafe { madvise(self.ptr(i << RSHIFT), RSIZE as usize, 4); }
+        unsafe { wipe(self.ptr(i << RSHIFT), RSIZE as usize); }
         self.regions[i as usize].clean = true;
     }
     /// Give the pages of free regions back, keeping a few for the next burst.
@@ -427,7 +446,7 @@ impl Heap {
                         self.regions[i].clean = true;
                         i += 1;
                     }
-                    unsafe { madvise(self.ptr((s as u32) << RSHIFT), (i - s) * RSIZE as usize, 4); }
+                    unsafe { wipe(self.ptr((s as u32) << RSHIFT), (i - s) * RSIZE as usize); }
                 } else { i += 1; }
             }
         }
@@ -605,10 +624,10 @@ impl Heap {
     pub(crate) fn drop_marks(&mut self) { self.drop_table(self.marks, 5); }
     /// A bit for each word of the heap (5), or a word for each card (7): all of them go.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn drop_table(&mut self, t: *mut u32, k: u32) { unsafe { madvise(t as *mut u8, (self.regions.len() << (RSHIFT - k)).next_multiple_of(4096), 4); } }
+    pub(crate) fn drop_table(&mut self, t: *mut u32, k: u32) { unsafe { wipe(t as *mut u8, self.regions.len() << (RSHIFT - k)); } }
     /// Nothing is looked into any more.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn no_looks(&mut self) { if self.steps.visits.done != 0 { unsafe { madvise(self.looks, (crate::visits::KEPT * crate::seeds::LOOK).next_multiple_of(4096), 4); } } }
+    pub(crate) fn no_looks(&mut self) { if self.steps.visits.done != 0 { unsafe { wipe(self.looks, crate::visits::KEPT * crate::seeds::LOOK); } } }
     /// All marks go; what they took after a full cycle is given back.
     #[cfg(not(target_arch = "wasm32"))]
     fn unmark_all(&mut self) {
