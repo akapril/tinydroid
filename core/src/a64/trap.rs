@@ -55,7 +55,7 @@ pub(super) use plain;
 macro_rules! name { ($a:literal, $n:literal, $e:literal) => { concat!($a, "_", $n, $e) } }
 #[cfg(not(target_vendor = "apple"))]
 macro_rules! name { ($a:literal, $n:literal, $e:literal) => { concat!($a, $n, $e) } }
-#[cfg(all(unix, target_arch = "x86_64"))]
+#[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) use name;
 // What a function has to keep: x19 to x30 and the lower halves of v8 to v15
 #[cfg(target_arch = "aarch64")]
