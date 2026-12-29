@@ -49,9 +49,9 @@ fn kinds(a: usize, n: usize, out: *mut u8, want: u8) -> bool {
     true
 }
 /// Where the guest's mappings are, and how many pages of that place are in use
-pub fn guest() -> (usize, usize) { super::fs::arena() }
+pub fn guest() -> (usize, usize) { super::area::arena() }
 /// The same for the heap that the guest has reserved a place for itself
-pub fn cage() -> (usize, usize) { super::fs::cage() }
+pub fn cage() -> (usize, usize) { super::area::cage() }
 /// The contents are not needed any more. Who may use the pages does not change.
 pub fn drop(a: usize, n: usize) { unsafe { raw(libc::SYS_madvise, a, n, libc::MADV_DONTNEED as usize, 0); } }
 /// The same for open pages that are going to be used again

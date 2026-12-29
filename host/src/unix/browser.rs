@@ -4,7 +4,7 @@ use std::process::{Child, Command, Stdio};
 
 /// Google Chrome first, as on Windows. Newer systems let only programs that they know make a sandbox, and a Chromium that did not come from the system's own packages is not one of them: it ends at once.
 const NAMES: &[&str] = &["google-chrome-stable", "google-chrome", "chrome", "chromium", "chromium-browser", "microsoft-edge-stable", "microsoft-edge", "brave-browser", "brave", "vivaldi-stable", "ungoogled-chromium"];
-const PLACES: &[&str] = &["/opt/google/chrome/chrome", "/opt/microsoft/msedge/msedge", "/opt/brave.com/brave/brave", "/usr/lib/chromium/chromium", "/usr/lib64/chromium-browser/chromium-browser", "/snap/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"];
+const PLACES: &[&str] = &["/opt/google/chrome/chrome", "/opt/microsoft/msedge/msedge", "/opt/brave.com/brave/brave", "/usr/lib/chromium/chromium", "/usr/lib64/chromium-browser/chromium-browser", "/snap/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"];
 /// What this system wants besides: more features that are switched off, and more switches
 pub const OFF: &str = "";
 pub fn more(_: &mut Vec<String>) {}
@@ -27,7 +27,7 @@ impl Proc {
     pub fn start(exe: &str, args: &[String]) -> Result<Proc, String> {
         use std::os::unix::process::CommandExt;
         let (mut a, mut b) = ([0; 2], [0; 2]);
-        unsafe { if libc::pipe2(a.as_mut_ptr(), libc::O_CLOEXEC) != 0 || libc::pipe2(b.as_mut_ptr(), libc::O_CLOEXEC) != 0 { return Err(std::io::Error::last_os_error().to_string()); } }
+        for p in [&mut a, &mut b] { if !super::sock::pipe(p) { return Err(std::io::Error::last_os_error().to_string()); } }
         let mut c = Command::new(exe);
         c.args(args).stdin(Stdio::null()).stdout(Stdio::null());
         if std::env::var("TINYDROID_WEB_LOG").is_err() { c.stderr(Stdio::null()); }
@@ -84,20 +84,9 @@ impl Proc {
 impl Drop for Proc { fn drop(&mut self) { self.hang_up(); } }
 /// Memory of this process and its children that nobody else uses, in KiB
 pub fn kb(pid: u32) -> u64 {
-    let mut all: Vec<(u32, u32)> = vec![];
-    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(p) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        if let Some(q) = std::fs::read_to_string(format!("/proc/{p}/stat")).ok().and_then(|x| x.rsplit(") ").next()?.split(' ').nth(1)?.parse().ok()) { all.push((p, q)); }
-    }
+    let all = super::family();
     let mut mine = vec![pid];
     let mut i = 0;
     while i < mine.len() { let p = mine[i]; mine.extend(all.iter().filter(|x| x.1 == p).map(|x| x.0)); i += 1; }
-    mine.iter().filter_map(|p| {
-        // what is in memory for this process alone; where that file is closed to us, what does not come from files or is shared by name
-        if let Ok(m) = std::fs::read_to_string(format!("/proc/{p}/smaps_rollup")) { let n: u64 = m.lines().filter(|l| l.starts_with("Private_")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum(); if !m.is_empty() { return Some(n); } }
-        let m = std::fs::read_to_string(format!("/proc/{p}/statm")).ok()?;
-        let mut v = m.split(' ').skip(1).map(|x| x.parse::<u64>().unwrap_or(0));
-        let (r, s) = (v.next()?, v.next()?);
-        Some((r - s.min(r)) * 4)
-    }).sum()
+    mine.iter().filter_map(|p| super::takes(*p)).sum()
 }
