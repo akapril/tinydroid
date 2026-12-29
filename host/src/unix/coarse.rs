@@ -59,11 +59,20 @@ fn settle(t: &Table, l: impl IntoIterator<Item = usize>) { let l: BTreeSet<usize
 fn ends(a: usize, e: usize) -> impl Iterator<Item = usize> { [(a, floor(a)), (e, floor(e))].into_iter().filter(|x| x.0 != x.1).map(|x| x.1) }
 /// The bytes of a file from `off` on, and zeros behind its end
 unsafe fn pour(fd: i32, a: usize, n: usize, off: u64) -> Result<(), i32> {
+    // On Darwin a partial page can still be a private mapping of this very file.
+    // Faulting it in during pread can block forever. Touch it only after pread returns.
+    #[cfg(target_os = "macos")]
+    let mut buf = vec![0u8; n.min(64 * 1024)];
     let mut k = 0;
     while k < n {
+        #[cfg(target_os = "macos")]
+        let r = libc::pread(fd, buf.as_mut_ptr().cast(), (n - k).min(buf.len()), (off + k as u64) as i64);
+        #[cfg(not(target_os = "macos"))]
         let r = libc::pread(fd, (a + k) as *mut _, n - k, (off + k as u64) as i64);
         if r < 0 { let e = last(); if e == 4 { continue; } return Err(e); }
         if r == 0 { break; }
+        #[cfg(target_os = "macos")]
+        std::ptr::copy_nonoverlapping(buf.as_ptr(), (a + k) as *mut u8, r as usize);
         k += r as usize;
     }
     std::ptr::write_bytes((a + k) as *mut u8, 0, n - k);
@@ -277,6 +286,39 @@ mod tests {
             munmap(base, 40 * S);
             assert!(!mapped(base, S) && !mapped(p(24), S));
         }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn private_page_overlap() {
+        let _turn = crate::os::page::turn();
+        let g = grain();
+        if g < 4 * S { return; }
+        let (f, v) = file(3 * g);
+        let base = mmap(0, 2 * g, 3, 0x22, None, 0).unwrap();
+        let mid = base + g as u64;
+        let start = mid - S as u64;
+        assert_eq!(mmap(mid, g, 1, 0x12, Some(f.as_raw_fd()), g as u64), Ok(mid));
+        // Cross into the untouched private page while reading from the same file page.
+        assert_eq!(mmap(start, 2 * S, 3, 0x12, Some(f.as_raw_fd()), (g + S) as u64), Ok(start));
+        assert!(at(start, 2 * S) == &v[g + S..g + 3 * S]);
+        assert!(at(mid + S as u64, g - S) == &v[g + S..2 * g]);
+        munmap(base, 2 * g);
+        let mut bytes = vec![0; g];
+        std::os::unix::fs::FileExt::read_exact_at(&f, &mut bytes, g as u64).unwrap();
+        assert!(bytes == v[g..2 * g]);
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pour_in_parts() {
+        use std::io::Seek;
+        let (mut f, v) = file(35 * S + 17);
+        let mut d = vec![7u8; 36 * S + 2];
+        let a = d.as_mut_ptr() as usize + 1;
+        unsafe { pour(f.as_raw_fd(), a, 36 * S, S as u64).unwrap(); }
+        assert!(d[1..1 + v.len() - S] == v[S..]);
+        assert!(d[1 + v.len() - S..=36 * S].iter().all(|b| *b == 0));
+        assert_eq!((d[0], d[36 * S + 1], f.stream_position().unwrap()), (7, 7, 0));
+        assert_eq!(unsafe { pour(-1, a, S, 0) }, Err(9));
     }
     /// What a file has behind its end is zeros
     #[test]
