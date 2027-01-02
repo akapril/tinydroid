@@ -308,6 +308,15 @@ mod tests {
         page.read_exact(&mut b).unwrap();
         assert_eq!(&b, b"\x81\x04pick");
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn resident_and_footprint_are_independent() {
+        assert_eq!(memory(3072, 8192, 0), "Resident: 3 MB, physical footprint: 8 MB");
+        assert_eq!(memory(40960, 14336, 0), "Resident: 42 MB, physical footprint: 15 MB");
+        assert_eq!(memory(1024, 1024, 0), "Resident: 1 MB, physical footprint: 1 MB");
+        assert_eq!(memory(0, 0, 0), "Resident: 0 MB, physical footprint: 0 MB");
+        assert_eq!(memory(488, 489, 40960), "Resident: 0 MB, physical footprint: 1 MB; browser for web pages: 42 MB");
+    }
     /// A piece of a message as a browser sends it
     fn piece(op: u8, last: bool, d: &[u8]) -> Vec<u8> {
         let mut o = vec![if last { 0x80 } else { 0 } | op];
@@ -368,14 +377,5 @@ mod tests {
             c.inp = [&[0x80, 0xff][..], &(if before == 0 { u64::MAX } else { 1 }).to_be_bytes(), &[0; 4]].concat();
             assert_eq!(c.next(), Some((8, vec![])));
         }
-    }
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn resident_and_footprint_are_independent() {
-        assert_eq!(memory(3072, 8192, 0), "Resident: 3 MB, physical footprint: 8 MB");
-        assert_eq!(memory(40960, 14336, 0), "Resident: 42 MB, physical footprint: 15 MB");
-        assert_eq!(memory(1024, 1024, 0), "Resident: 1 MB, physical footprint: 1 MB");
-        assert_eq!(memory(0, 0, 0), "Resident: 0 MB, physical footprint: 0 MB");
-        assert_eq!(memory(488, 489, 40960), "Resident: 0 MB, physical footprint: 1 MB; browser for web pages: 42 MB");
     }
 }
